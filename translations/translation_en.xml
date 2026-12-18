@@ -77,5 +77,8 @@
         <text name="vd_notifyTruckArrived" text="Truck with %s is waiting at the delivery point. The driver waits %d hours, then unloads it himself."/>
         <text name="vd_notifyTruckUnloaded" text="The driver unloaded %s and left."/>
         <text name="vd_notifyTruckDeparted" text="%s is unloaded, the truck is leaving."/>
+        <text name="vd_notifyTruckOnTheWay" text="Truck with %s has left the dealer."/>
+        <text name="vd_notifyTruckStopped" text="Delivery of %s stopped. The driver waits %d hours, then leaves the machine at the delivery point."/>
+        <text name="vd_notifyTruckFailed" text="The truck could not get through – %s was left at the delivery point."/>
     </texts>
 </l10n>

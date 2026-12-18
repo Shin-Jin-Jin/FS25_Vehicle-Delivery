@@ -77,5 +77,8 @@
         <text name="vd_notifyTruckArrived" text="Le camion avec %s attend au point de livraison. Le chauffeur attend %d heures, puis le décharge lui-même."/>
         <text name="vd_notifyTruckUnloaded" text="Le chauffeur a déchargé %s et est reparti."/>
         <text name="vd_notifyTruckDeparted" text="%s est déchargé, le camion repart."/>
+        <text name="vd_notifyTruckOnTheWay" text="Le camion avec %s a quitté le concessionnaire."/>
+        <text name="vd_notifyTruckStopped" text="Livraison de %s interrompue. Le chauffeur attend %d heures, puis dépose la machine au point de livraison."/>
+        <text name="vd_notifyTruckFailed" text="Le camion n’a pas pu passer – %s a été déposé au point de livraison."/>
     </texts>
 </l10n>

@@ -516,9 +516,15 @@ end
 -- ========================= Lieferfahrt =========================
 --
 -- Ablauf (nur Server): faellige Bestellung mit Lieferpunkt -> Zug + Tieflader
--- neben dem Punkt laden und ankoppeln -> kurz setzen lassen -> Ladeflaeche
--- vermessen -> Maschine ueber VehicleDelivery.deliverOrder auf das Deck stellen
--- (Zahlung, Kennzeichen wie bei jeder Lieferung) -> warten.
+-- beim Haendler (Shop-Stellplatz der Bestellung) laden und ankoppeln -> kurz
+-- setzen lassen -> Ladeflaeche vermessen -> Maschine ueber
+-- VehicleDelivery.deliverOrder auf das Deck stellen (Zahlung, Kennzeichen wie bei
+-- jeder Lieferung) -> Maschine per Gelenk am Deck sichern -> Standard-Helfer
+-- (AIJobGoTo, kostenlos) faehrt zum Lieferpunkt -> Gelenk loesen -> warten.
+-- Kein Platz beim Haendler / kein Helfer frei: Zug steht gleich am Lieferpunkt.
+-- Kommt der Helfer nicht durch: Maschine wird am Lieferpunkt abgestellt.
+-- Waehrend der Fahrt wird die Maschine nicht gespeichert, die Bestellung schon
+-- (sie wird nach dem Laden erneut, ohne Zahlung, geliefert).
 -- Faehrt der Spieler die Maschine herunter, faehrt der Zug ab (wird geloescht).
 -- Nach WAIT_HOURS Spielstunden laedt der Fahrer selbst ab.
 -- Zug und Auflieger werden nicht gespeichert; die Maschine schon.
@@ -536,6 +542,9 @@ VehicleDeliveryTruck.CHECK_INTERVAL = 500       -- ms Echtzeit zwischen zwei Pru
 VehicleDeliveryTruck.DECK_MARGIN_SIDE = 2.5     -- m, seitlich gilt die Maschine bis hier als "auf dem Deck"
 VehicleDeliveryTruck.DECK_MARGIN_END = 4.0      -- m, ueber die Deck-Enden hinaus (Rampen)
 VehicleDeliveryTruck.RETRY_UNLOAD_MS = 3600000  -- Spielzeit bis zum naechsten Abladeversuch, wenn kein Platz frei war
+VehicleDeliveryTruck.DRIVE_ENABLED = true       -- Zug startet beim Haendler und faehrt per Helfer
+VehicleDeliveryTruck.SECURE_TIME = 1500         -- ms Echtzeit, bis die Maschine auf dem Deck steht und gesichert wird
+VehicleDeliveryTruck.MAX_DRIVE_MS = 1200000     -- ms Echtzeit (20 min), danach gilt die Fahrt als festgefahren
 
 VehicleDeliveryTruck.runs = {}
 VehicleDeliveryTruck.timer = 0
@@ -580,6 +589,51 @@ local function deleteCombination(truck, parts)
     end
     if getIsUsable(truck) then
         truck:delete()
+    end
+end
+
+
+---Maschine starr mit dem Auflieger verbinden (Muster BaleLoader:createBaleToBaleJoint).
+local function createMountJoint(trailer, machine)
+    local trailerNode = trailer.components ~= nil and trailer.components[1] ~= nil and trailer.components[1].node or trailer.rootNode
+    local machineNode = machine.components ~= nil and machine.components[1] ~= nil and machine.components[1].node or machine.rootNode
+    local mx, my, mz = getWorldTranslation(machineNode)
+
+    local trailerTransform = createTransformGroup("vdMountTrailer")
+    link(trailerNode, trailerTransform)
+    setTranslation(trailerTransform, worldToLocal(trailerNode, mx, my, mz))
+    setRotation(trailerTransform, localRotationToLocal(machineNode, trailerNode, 0, 0, 0))
+    local machineTransform = createTransformGroup("vdMountMachine")
+    link(machineNode, machineTransform)
+
+    local constr = JointConstructor.new()
+    constr:setActors(trailerNode, machineNode)
+    constr:setJointTransforms(trailerTransform, machineTransform)
+    constr:setEnableCollision(false)
+    for axis = 0, 2 do
+        constr:setRotationLimit(axis, 0, 0)
+        constr:setTranslationLimit(axis, true, 0, 0)
+    end
+    return { index = constr:finalize(), nodes = { trailerTransform, machineTransform } }
+end
+
+local function removeMountJoint(joint)
+    removeJoint(joint.index)
+    for _, node in ipairs(joint.nodes) do
+        delete(node)
+    end
+end
+
+---Gelenke loesen und die Maschinen wieder normal speichern lassen.
+local function releaseMachines(run)
+    for _, joint in ipairs(run.joints or {}) do
+        removeMountJoint(joint)
+    end
+    run.joints = {}
+    for _, machine in ipairs(run.machines or {}) do
+        if getIsUsable(machine) then
+            machine.isVehicleSaved = true
+        end
     end
 end
 
@@ -633,10 +687,38 @@ function VehicleDeliveryTruck.startDelivery(order, states)
         log("Kein Platz fuer den Sattelzug am Lieferpunkt von Farm %d -- Lieferung ohne Sattelzug.", order.ownerFarmId)
         return false
     end
+    local frontShift = (totalLength - truckLength) * 0.5
+    -- Ziel der Zugmaschine (Wurzel) am Lieferpunkt.
+    local target = {
+        x = spot.x + math.sin(spot.ry) * frontShift,
+        z = spot.z + math.cos(spot.ry) * frontShift,
+        yaw = spot.ry,
+    }
+
+    -- Start beim Haendler: am Shop-Stellplatz der Bestellung, wenn dort Platz und ein Helfer frei ist.
+    local mode = "parked"
+    local aiSystem = g_currentMission ~= nil and g_currentMission.aiSystem or nil
+    if VehicleDeliveryTruck.DRIVE_ENABLED and order.spawnX ~= nil and order.spawnZ ~= nil and aiSystem ~= nil
+        and AIJobType ~= nil and AIJobType.GOTO ~= nil then
+        if aiSystem:getAILimitedReached() then
+            log("Kein Helfer frei -- Sattelzug fuer '%s' steht gleich am Lieferpunkt.", name)
+        else
+            local dealer = { x = order.spawnX, z = order.spawnZ, ry = order.spawnRY or 0 }
+            local dealerSpot = VehicleDeliveryPoint.findSpot(dealer, totalWidth + 0.6, totalLength, 4, 0, states, "dealer")
+            if dealerSpot ~= nil then
+                spot = dealerSpot
+                mode = "drive"
+            else
+                log("Kein Platz beim Haendler -- Sattelzug fuer '%s' steht gleich am Lieferpunkt.", name)
+            end
+        end
+    end
 
     local dirX, dirZ = math.sin(spot.ry), math.cos(spot.ry)
-    local frontShift = (totalLength - truckLength) * 0.5
     local run = {
+        mode = mode,
+        target = target,
+        joints = {},
         order = order,
         farmId = order.ownerFarmId,
         point = { x = point.x, z = point.z, ry = point.ry },
@@ -654,8 +736,13 @@ function VehicleDeliveryTruck.startDelivery(order, states)
         machines = {},
     }
     table.insert(VehicleDeliveryTruck.runs, run)
-    log("Lieferfahrt fuer '%s' (Farm %d): Sattelzug %.1f x %.1f m, %.1f m neben dem Lieferpunkt.",
-        name, run.farmId, totalLength, totalWidth, spot.offset)
+    if mode == "drive" then
+        log("Lieferfahrt fuer '%s' (Farm %d): Sattelzug %.1f x %.1f m startet beim Haendler (%.1f / %.1f).",
+            name, run.farmId, totalLength, totalWidth, run.x, run.z)
+    else
+        log("Lieferfahrt fuer '%s' (Farm %d): Sattelzug %.1f x %.1f m, %.1f m neben dem Lieferpunkt.",
+            name, run.farmId, totalLength, totalWidth, spot.offset)
+    end
     loadStoreItem(truckItem, run.x, nil, run.z, run.yaw, VehicleDeliveryTruck.onRunTruckLoaded, run, getRunOptions(run))
     return true
 end
@@ -761,6 +848,22 @@ function VehicleDeliveryTruck.onRunMachineLoaded(run, vehicles)
     for _, vehicle in ipairs(vehicles or {}) do
         table.insert(run.machines, vehicle)
     end
+    if run.mode == "drive" then
+        -- Waehrend der Fahrt nicht speichern (die Bestellung wird stattdessen gesichert).
+        for _, machine in ipairs(run.machines) do
+            machine.isVehicleSaved = false
+        end
+        run.state = "securing"
+        run.secureUntil = VehicleDeliveryTruck.timer + VehicleDeliveryTruck.SECURE_TIME
+        return
+    end
+    VehicleDeliveryTruck.startWaiting(run)
+end
+
+
+---Zug steht am Ziel (oder wurde angehalten): Wartezeit beginnt.
+function VehicleDeliveryTruck.startWaiting(run, textKey)
+    releaseMachines(run)
     run.state = "waiting"
     local now = getGameTime()
     if now ~= nil then
@@ -768,9 +871,105 @@ function VehicleDeliveryTruck.onRunMachineLoaded(run, vehicles)
     else
         warn("Spielzeit nicht verfuegbar -- der Fahrer laedt nicht selbst ab.")
     end
-    log("'%s' steht auf dem Sattelzug am Lieferpunkt von Farm %d.", tostring(run.order.itemName), run.farmId)
-    VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyTruckArrived"), tostring(run.order.itemName),
+    log("'%s' steht auf dem Sattelzug (Farm %d), Wartezeit beginnt.", tostring(run.order.itemName), run.farmId)
+    VehicleDelivery.notify(string.format(g_i18n:getText(textKey or "vd_notifyTruckArrived"), tostring(run.order.itemName),
         VehicleDeliveryTruck.WAIT_HOURS))
+end
+
+
+---Maschine sichern und den Helfer zum Lieferpunkt schicken.
+function VehicleDeliveryTruck.secureAndDrive(run)
+    local name = tostring(run.order.itemName)
+    if not getIsUsable(run.truck) or not getIsUsable(run.trailer) then
+        VehicleDeliveryTruck.finishRun(run)
+        return
+    end
+    for _, machine in ipairs(run.machines) do
+        if getIsUsable(machine) then
+            table.insert(run.joints, createMountJoint(run.trailer, machine))
+        end
+    end
+
+    local job = g_currentMission.aiJobTypeManager:createJob(AIJobType.GOTO)
+    if job == nil or not job:getIsAvailableForVehicle(run.truck) or g_currentMission.aiSystem:getAILimitedReached() then
+        VehicleDeliveryTruck.failDrive(run, "Helfer kann den Zug nicht fahren")
+        return
+    end
+    job.vehicleParameter:setVehicle(run.truck)
+    job.positionAngleParameter:setPosition(run.target.x, run.target.z)
+    job.positionAngleParameter:setAngle(run.target.yaw)
+    job:setValues()
+    local isValid, errorMessage = job:validate(run.farmId)
+    if not isValid then
+        VehicleDeliveryTruck.failDrive(run, "Helfer-Auftrag ungueltig: " .. tostring(errorMessage))
+        return
+    end
+    -- Die Lieferung ist im Preis enthalten: kein Helferlohn.
+    job.getPricePerMs = function()
+        return 0
+    end
+    run.job = job
+    run.state = "driving"
+    run.driveStart = VehicleDeliveryTruck.timer
+    g_currentMission.aiSystem:startJob(job, run.farmId)
+    log("Helfer faehrt '%s' zum Lieferpunkt von Farm %d (Ziel %.1f / %.1f).", name, run.farmId, run.target.x, run.target.z)
+    VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyTruckOnTheWay"), name))
+end
+
+
+---Helfer der Lieferfahrt anhalten (ohne dass onAIJobStopped reagiert).
+function VehicleDeliveryTruck.stopRunJob(run)
+    local job = run.job
+    run.job = nil
+    if job ~= nil and g_currentMission ~= nil and g_currentMission.aiSystem ~= nil then
+        local message = AIMessageSuccessStoppedByUser ~= nil and AIMessageSuccessStoppedByUser.new() or nil
+        g_currentMission.aiSystem:stopJob(job, message)
+    end
+end
+
+
+---Fahrt klappt nicht: Maschine direkt am Lieferpunkt abstellen, Zug weg.
+function VehicleDeliveryTruck.failDrive(run, reason)
+    local name = tostring(run.order.itemName)
+    warn("Lieferfahrt fuer '%s': %s -- Maschine wird am Lieferpunkt abgestellt.", name, reason)
+    VehicleDeliveryTruck.stopRunJob(run)
+    releaseMachines(run)
+    local machines = {}
+    for _, machine in ipairs(run.machines) do
+        if getIsUsable(machine) then
+            table.insert(machines, machine)
+        end
+    end
+    if #machines == 0 or not getIsUsable(run.trailer) then
+        VehicleDeliveryTruck.finishRun(run)
+        return
+    end
+    run.state = "waiting"
+    VehicleDeliveryTruck.unloadByDriver(run, machines, getGameTime() or 0, "vd_notifyTruckFailed")
+end
+
+
+---MessageType.AI_JOB_STOPPED: Ist es der Helfer einer Lieferfahrt?
+function VehicleDeliveryTruck:onAIJobStopped(job, aiMessage)
+    for _, run in ipairs(VehicleDeliveryTruck.runs) do
+        if run.job ~= nil and run.job == job then
+            run.job = nil
+            local messageName = aiMessage ~= nil and ClassUtil ~= nil and ClassUtil.getClassNameByObject(aiMessage) or "nil"
+            if run.state ~= "driving" then
+                return
+            end
+            if AIMessageSuccessFinishedJob ~= nil and aiMessage ~= nil and aiMessage:isa(AIMessageSuccessFinishedJob) then
+                log("Helfer ist mit '%s' am Lieferpunkt angekommen.", tostring(run.order.itemName))
+                VehicleDeliveryTruck.startWaiting(run)
+            elseif AIMessageSuccessStoppedByUser ~= nil and aiMessage ~= nil and aiMessage:isa(AIMessageSuccessStoppedByUser) then
+                log("Lieferfahrt fuer '%s' vom Spieler angehalten -- Zug wartet hier.", tostring(run.order.itemName))
+                VehicleDeliveryTruck.startWaiting(run, "vd_notifyTruckStopped")
+            else
+                VehicleDeliveryTruck.failDrive(run, "Helfer gestoppt (" .. tostring(messageName) .. ")")
+            end
+            return
+        end
+    end
 end
 
 
@@ -796,6 +995,8 @@ end
 
 ---Zug und Auflieger loeschen und die Lieferfahrt austragen.
 function VehicleDeliveryTruck.finishRun(run)
+    releaseMachines(run)
+    VehicleDeliveryTruck.stopRunJob(run)
     deleteCombination(run.truck, run.trailerParts)
     run.truck = nil
     run.trailer = nil
@@ -859,8 +1060,9 @@ end
 
 
 ---Wartezeit vorbei: Der Fahrer stellt die Maschine(n) am Lieferpunkt ab und faehrt.
-function VehicleDeliveryTruck.unloadByDriver(run, machines, now)
+function VehicleDeliveryTruck.unloadByDriver(run, machines, now, textKey)
     local name = tostring(run.order.itemName)
+    releaseMachines(run)
     local ignore = { [run.truck] = true }
     for _, part in ipairs(run.trailerParts) do
         ignore[part] = true
@@ -908,8 +1110,8 @@ function VehicleDeliveryTruck.unloadByDriver(run, machines, now)
         machine:setAbsolutePosition(placement.x, placement.y, placement.z, 0, placement.ry, 0)
         machine:addToPhysics()
     end
-    log("Wartezeit vorbei -- der Fahrer hat '%s' am Lieferpunkt von Farm %d abgeladen.", name, run.farmId)
-    VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyTruckUnloaded"), name))
+    log("Der Fahrer hat '%s' am Lieferpunkt von Farm %d abgestellt.", name, run.farmId)
+    VehicleDelivery.notify(string.format(g_i18n:getText(textKey or "vd_notifyTruckUnloaded"), name))
     VehicleDeliveryTruck.finishRun(run)
 end
 
@@ -933,6 +1135,15 @@ function VehicleDeliveryTruck.update(dt)
     for _, run in ipairs(runs) do
         if run.state == "settling" and VehicleDeliveryTruck.timer >= run.settleUntil then
             VehicleDeliveryTruck.loadRunMachine(run)
+        elseif run.state == "securing" and VehicleDeliveryTruck.timer >= run.secureUntil then
+            VehicleDeliveryTruck.secureAndDrive(run)
+        elseif run.state == "driving" then
+            if not getIsUsable(run.truck) or not getIsUsable(run.trailer) then
+                log("Sattelzug fuer '%s' ist unterwegs verschwunden.", tostring(run.order.itemName))
+                VehicleDeliveryTruck.failDrive(run, "Zug nicht mehr vorhanden")
+            elseif VehicleDeliveryTruck.timer - run.driveStart > VehicleDeliveryTruck.MAX_DRIVE_MS then
+                VehicleDeliveryTruck.failDrive(run, "Fahrt dauert zu lange")
+            end
         elseif run.state == "waiting" then
             VehicleDeliveryTruck.updateWaitingRun(run)
         end
@@ -945,7 +1156,10 @@ end
 function VehicleDeliveryTruck.getUnfinishedOrders()
     local orders = {}
     for _, run in ipairs(VehicleDeliveryTruck.runs) do
-        if run.state == "truck" or run.state == "parts" or run.state == "settling" then
+        local beforeMachine = run.state == "truck" or run.state == "parts" or run.state == "settling"
+        local inTransit = run.mode == "drive"
+            and (run.state == "machine" or run.state == "securing" or run.state == "driving")
+        if beforeMachine or inTransit then
             table.insert(orders, run.order)
         end
     end
@@ -1076,6 +1290,9 @@ function VehicleDeliveryTruck.install()
     addConsoleCommand("vdTruckRemove", "Test-Sattelzug und Maschinen entfernen", "consoleRemove", VehicleDeliveryTruck)
     addConsoleCommand("vdTruckUnload", "Wartende Liefer-Sattelzuege sofort selbst abladen lassen (Test)",
         "consoleUnloadNow", VehicleDeliveryTruck)
+    if g_messageCenter ~= nil and MessageType ~= nil and MessageType.AI_JOB_STOPPED ~= nil then
+        g_messageCenter:subscribe(MessageType.AI_JOB_STOPPED, VehicleDeliveryTruck.onAIJobStopped, VehicleDeliveryTruck)
+    end
     VehicleDeliveryTruck.installed = true
 end
 
@@ -1085,6 +1302,9 @@ function VehicleDeliveryTruck.uninstall()
     VehicleDeliveryTruck.checkTimer = 0
     if not VehicleDeliveryTruck.installed or removeConsoleCommand == nil then
         return
+    end
+    if g_messageCenter ~= nil and MessageType ~= nil and MessageType.AI_JOB_STOPPED ~= nil then
+        g_messageCenter:unsubscribe(MessageType.AI_JOB_STOPPED, VehicleDeliveryTruck)
     end
     removeConsoleCommand("vdTruckSpawn")
     removeConsoleCommand("vdTruckLoad")

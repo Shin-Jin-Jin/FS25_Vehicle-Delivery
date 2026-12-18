@@ -77,5 +77,8 @@
         <text name="vd_notifyTruckArrived" text="Sattelzug mit %s steht am Lieferpunkt. Der Fahrer wartet %d Stunden, dann lädt er selbst ab."/>
         <text name="vd_notifyTruckUnloaded" text="Der Fahrer hat %s abgeladen und ist abgefahren."/>
         <text name="vd_notifyTruckDeparted" text="%s ist abgeladen, der Sattelzug fährt ab."/>
+        <text name="vd_notifyTruckOnTheWay" text="Sattelzug mit %s ist beim Händler losgefahren."/>
+        <text name="vd_notifyTruckStopped" text="Lieferfahrt mit %s angehalten. Der Fahrer wartet %d Stunden, dann stellt er die Maschine am Lieferpunkt ab."/>
+        <text name="vd_notifyTruckFailed" text="Der Sattelzug kam nicht durch – %s wurde am Lieferpunkt abgestellt."/>
     </texts>
 </l10n>

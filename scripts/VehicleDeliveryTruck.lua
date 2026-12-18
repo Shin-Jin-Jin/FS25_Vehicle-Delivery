@@ -1,9 +1,9 @@
 --
 -- VehicleDeliveryTruck (Prototyp)
 --
--- Test fuer die Hof-Lieferung per Sattelzug: Zugmaschine + Tieflader spawnen,
--- ankoppeln und eine Maschine auf die Ladeflaeche stellen. Nur Konsolenbefehle,
--- noch keine Anbindung an die Lieferauftraege.
+-- Hof-Lieferung per Sattelzug: Zugmaschine + Tieflader spawnen, ankoppeln und
+-- eine Maschine auf die Ladeflaeche stellen. Testbefehle vdTruck* plus die
+-- Lieferfahrt zum Lieferpunkt (Abschnitt "Lieferfahrt" unten).
 --
 -- Ankoppeln nach dem Muster aus SupportVehicle.enableSupportVehicle (GIANTS):
 -- Auflieger an die Position des Sattelkupplungs-Joints setzen, dann
@@ -195,11 +195,16 @@ end
 -- ========================= Spawnen =========================
 
 ---Laedt ein Store-Item an einer Position. callback(target, vehicles, state, args)
-local function loadStoreItem(storeItem, x, y, z, yRot, callback, args)
+-- options (optional): farmId, propertyState, isSaved
+local function loadStoreItem(storeItem, x, y, z, yRot, callback, args, options)
+    options = options or {}
     local data = VehicleLoadingData.new()
     data:setStoreItem(storeItem)
-    data:setPropertyState(VehiclePropertyState.OWNED)
-    data:setOwnerFarmId(getFarmId())
+    data:setPropertyState(options.propertyState or VehiclePropertyState.OWNED)
+    data:setOwnerFarmId(options.farmId or getFarmId())
+    if options.isSaved ~= nil then
+        data:setIsSaved(options.isSaved)
+    end
     data:setIgnoreShopOffset(true)
     if y == nil then
         data:setPosition(x, nil, z, VehicleDeliveryTruck.SPAWN_TERRAIN_OFFSET)
@@ -508,6 +513,458 @@ function VehicleDeliveryTruck:onMachineLoaded(vehicles, loadingState, args)
 end
 
 
+-- ========================= Lieferfahrt =========================
+--
+-- Ablauf (nur Server): faellige Bestellung mit Lieferpunkt -> Zug + Tieflader
+-- neben dem Punkt laden und ankoppeln -> kurz setzen lassen -> Ladeflaeche
+-- vermessen -> Maschine ueber VehicleDelivery.deliverOrder auf das Deck stellen
+-- (Zahlung, Kennzeichen wie bei jeder Lieferung) -> warten.
+-- Faehrt der Spieler die Maschine herunter, faehrt der Zug ab (wird geloescht).
+-- Nach WAIT_HOURS Spielstunden laedt der Fahrer selbst ab.
+-- Zug und Auflieger werden nicht gespeichert; die Maschine schon.
+
+VehicleDeliveryTruck.DELIVERY_ENABLED = true
+VehicleDeliveryTruck.DELIVERY_TRUCK = "fh16"
+VehicleDeliveryTruck.DELIVERY_TRAILER = "lodeking"
+VehicleDeliveryTruck.WAIT_HOURS = 2             -- Spielstunden, dann laedt der Fahrer selbst ab
+VehicleDeliveryTruck.MAX_OVERHANG = 3.0         -- m, so weit darf die Maschine ueber die ebene Ladeflaeche ragen
+VehicleDeliveryTruck.MAX_MACHINE_WIDTH = 4.6    -- m
+VehicleDeliveryTruck.MAX_MACHINE_LENGTH = 15.0  -- m, Vorpruefung vor dem Spawnen
+VehicleDeliveryTruck.SETTLE_TIME = 1500         -- ms Echtzeit, bis der Zug steht und vermessen wird
+VehicleDeliveryTruck.DEPART_DELAY = 10000       -- ms Echtzeit, die die Maschine vom Deck sein muss
+VehicleDeliveryTruck.CHECK_INTERVAL = 500       -- ms Echtzeit zwischen zwei Pruefungen
+VehicleDeliveryTruck.DECK_MARGIN_SIDE = 2.5     -- m, seitlich gilt die Maschine bis hier als "auf dem Deck"
+VehicleDeliveryTruck.DECK_MARGIN_END = 4.0      -- m, ueber die Deck-Enden hinaus (Rampen)
+VehicleDeliveryTruck.RETRY_UNLOAD_MS = 3600000  -- Spielzeit bis zum naechsten Abladeversuch, wenn kein Platz frei war
+
+VehicleDeliveryTruck.runs = {}
+VehicleDeliveryTruck.timer = 0
+VehicleDeliveryTruck.checkTimer = 0
+
+
+local function getGameTime()
+    local environment = g_currentMission ~= nil and g_currentMission.environment or nil
+    if environment == nil or environment.currentMonotonicDay == nil or environment.dayTime == nil then
+        return nil
+    end
+    return environment.currentMonotonicDay * 86400000 + environment.dayTime
+end
+
+local function getItemSize(item)
+    local size = StoreItemUtil.getSizeValues(item.xmlFilename, "vehicle", 0, {})
+    if size == nil then
+        return 3, 8
+    end
+    return size.width or 3, size.length or 8
+end
+
+local function getIsControlled(vehicle)
+    return vehicle ~= nil and vehicle.getIsControlled ~= nil and vehicle:getIsControlled()
+end
+
+local function getRunOptions(run)
+    return { farmId = run.farmId, propertyState = VehiclePropertyState.NONE, isSaved = false }
+end
+
+---Auflieger von hinten nach vorne abkoppeln und loeschen, dann die Zugmaschine.
+local function deleteCombination(truck, parts)
+    for i = #parts, 1, -1 do
+        local part = parts[i]
+        local parent = parts[i - 1] or truck
+        if getIsUsable(parent) and getIsUsable(part) and parent.detachImplementByObject ~= nil then
+            parent:detachImplementByObject(part, true)
+        end
+        if getIsUsable(part) then
+            part:delete()
+        end
+    end
+    if getIsUsable(truck) then
+        truck:delete()
+    end
+end
+
+
+function VehicleDeliveryTruck.getDeliveryItems()
+    local truckItem = VehicleDeliveryTruck.findStoreItemBySuffix(VehicleDeliveryTruck.TRUCKS[VehicleDeliveryTruck.DELIVERY_TRUCK])
+    local parts = VehicleDeliveryTruck.resolveTrailerParts(VehicleDeliveryTruck.DELIVERY_TRAILER)
+    return truckItem, parts
+end
+
+
+---Startet eine Lieferfahrt zum Lieferpunkt der Farm (laeuft asynchron weiter).
+-- @return boolean true = Lieferfahrt laeuft, der Auftrag gehoert jetzt ihr
+function VehicleDeliveryTruck.startDelivery(order, states)
+    if not VehicleDeliveryTruck.DELIVERY_ENABLED or g_server == nil or order == nil or order.storeItem == nil
+        or order.ownerFarmId == nil or VehicleDeliveryPoint == nil then
+        return false
+    end
+    local point = VehicleDeliveryPoint.getPoint(order.ownerFarmId)
+    if point == nil then
+        return false
+    end
+    local name = tostring(order.itemName)
+    if order.storeItem.bundleInfo ~= nil then
+        log("'%s' ist ein Paket -- Lieferung ohne Sattelzug.", name)
+        return false
+    end
+    local machineWidth, machineLength = VehicleDeliveryPoint.getOrderSize(order)
+    if machineWidth > VehicleDeliveryTruck.MAX_MACHINE_WIDTH or machineLength > VehicleDeliveryTruck.MAX_MACHINE_LENGTH then
+        log("'%s' (%.1f x %.1f m) passt nicht auf den Tieflader -- Lieferung ohne Sattelzug.", name, machineWidth, machineLength)
+        return false
+    end
+    local truckItem, parts = VehicleDeliveryTruck.getDeliveryItems()
+    if truckItem == nil or parts == nil or #parts == 0 then
+        warn("Zugmaschine oder Tieflader nicht gefunden -- Lieferung ohne Sattelzug.")
+        return false
+    end
+
+    -- Platz fuer den ganzen Zug, laengs in Blickrichtung des Lieferpunkts.
+    local truckWidth, truckLength = getItemSize(truckItem)
+    local totalWidth, totalLength = math.max(truckWidth, machineWidth), truckLength
+    local partLengths = {}
+    for i, part in ipairs(parts) do
+        local width, length = getItemSize(part)
+        partLengths[i] = length
+        totalLength = totalLength + length
+        totalWidth = math.max(totalWidth, width)
+    end
+    local spot = VehicleDeliveryPoint.findSpot(point, totalWidth + 0.6, totalLength, 4, 0, states, order.ownerFarmId)
+    if spot == nil then
+        log("Kein Platz fuer den Sattelzug am Lieferpunkt von Farm %d -- Lieferung ohne Sattelzug.", order.ownerFarmId)
+        return false
+    end
+
+    local dirX, dirZ = math.sin(spot.ry), math.cos(spot.ry)
+    local frontShift = (totalLength - truckLength) * 0.5
+    local run = {
+        order = order,
+        farmId = order.ownerFarmId,
+        point = { x = point.x, z = point.z, ry = point.ry },
+        state = "truck",
+        parts = parts,
+        partLengths = partLengths,
+        nextPart = 1,
+        truckLength = truckLength,
+        yaw = spot.ry,
+        dirX = dirX,
+        dirZ = dirZ,
+        x = spot.x + dirX * frontShift,
+        z = spot.z + dirZ * frontShift,
+        trailerParts = {},
+        machines = {},
+    }
+    table.insert(VehicleDeliveryTruck.runs, run)
+    log("Lieferfahrt fuer '%s' (Farm %d): Sattelzug %.1f x %.1f m, %.1f m neben dem Lieferpunkt.",
+        name, run.farmId, totalLength, totalWidth, spot.offset)
+    loadStoreItem(truckItem, run.x, nil, run.z, run.yaw, VehicleDeliveryTruck.onRunTruckLoaded, run, getRunOptions(run))
+    return true
+end
+
+
+function VehicleDeliveryTruck.loadNextRunPart(run)
+    local behind = run.truckLength * 0.5 + run.partLengths[run.nextPart] * 0.5
+    for i = 1, run.nextPart - 1 do
+        behind = behind + run.partLengths[i]
+    end
+    local x = run.x - run.dirX * behind
+    local z = run.z - run.dirZ * behind
+    loadStoreItem(run.parts[run.nextPart], x, nil, z, run.yaw, VehicleDeliveryTruck.onRunPartLoaded, run, getRunOptions(run))
+end
+
+
+function VehicleDeliveryTruck:onRunTruckLoaded(vehicles, loadingState, run)
+    if run.state ~= "truck" then
+        return
+    end
+    if loadingState ~= VehicleLoadingState.OK or vehicles == nil or vehicles[1] == nil then
+        VehicleDeliveryTruck.abortRun(run, string.format("Zugmaschine nicht geladen (state=%s)", tostring(loadingState)))
+        return
+    end
+    run.truck = vehicles[1]
+    run.state = "parts"
+    VehicleDeliveryTruck.loadNextRunPart(run)
+end
+
+
+function VehicleDeliveryTruck:onRunPartLoaded(vehicles, loadingState, run)
+    if run.state ~= "parts" then
+        return
+    end
+    if loadingState ~= VehicleLoadingState.OK or vehicles == nil or vehicles[1] == nil then
+        VehicleDeliveryTruck.abortRun(run, string.format("Aufliegerteil %d nicht geladen (state=%s)", run.nextPart,
+            tostring(loadingState)))
+        return
+    end
+    local part = vehicles[1]
+    local parent = run.trailerParts[#run.trailerParts] or run.truck
+    table.insert(run.trailerParts, part)
+    run.trailer = part
+    if not getIsUsable(parent) or not attachToParent(parent, part) then
+        VehicleDeliveryTruck.abortRun(run, "Auflieger liess sich nicht ankoppeln")
+        return
+    end
+    if run.nextPart < #run.parts then
+        run.nextPart = run.nextPart + 1
+        VehicleDeliveryTruck.loadNextRunPart(run)
+        return
+    end
+    -- Erst setzen lassen, dann ist die Kollision an der neuen Stelle und der Zug steht.
+    run.state = "settling"
+    run.settleUntil = VehicleDeliveryTruck.timer + VehicleDeliveryTruck.SETTLE_TIME
+end
+
+
+---Ladeflaeche vermessen und die bestellte Maschine daraufstellen.
+function VehicleDeliveryTruck.loadRunMachine(run)
+    local trailer = run.trailer
+    if not getIsUsable(trailer) or not getIsUsable(run.truck) then
+        VehicleDeliveryTruck.abortRun(run, "Zug nicht mehr vorhanden")
+        return
+    end
+    local samples = VehicleDeliveryTruck.scanDeck(trailer)
+    local centerZ, deckLength, deckY = VehicleDeliveryTruck.findMainDeck(samples)
+    if centerZ == nil then
+        VehicleDeliveryTruck.abortRun(run, "Ladeflaeche nicht gefunden")
+        return
+    end
+    local _, machineLength = VehicleDeliveryPoint.getOrderSize(run.order)
+    if machineLength > deckLength + VehicleDeliveryTruck.MAX_OVERHANG then
+        VehicleDeliveryTruck.abortRun(run, string.format("Maschine %.1f m, ebene Ladeflaeche nur %.1f m",
+            machineLength, deckLength))
+        return
+    end
+
+    local root = trailer.rootNode
+    local x, _, z = localToWorld(root, 0, 0, centerZ)
+    local dirX, _, dirZ = localDirectionToWorld(root, 0, 0, 1)
+    local yaw = MathUtil.getYRotationFromDirection(dirX, dirZ)
+    local _, rootY, _ = getWorldTranslation(root)
+    run.deck = { centerZ = centerZ, length = deckLength, relY = deckY - rootY }
+    run.state = "machine"
+    log("Ladeflaeche: Mitte z=%.1f, Laenge %.1f m -- lade '%s' (%.1f m).", centerZ, deckLength,
+        tostring(run.order.itemName), machineLength)
+
+    VehicleDelivery.deliverOrder(run.order, 0, {
+        x = x,
+        y = deckY + VehicleDeliveryTruck.DROP_HEIGHT,
+        z = z,
+        ry = yaw,
+        silent = true,
+        onLoaded = function(loadedVehicles) VehicleDeliveryTruck.onRunMachineLoaded(run, loadedVehicles) end,
+        onFailed = function() VehicleDeliveryTruck.finishRun(run) end,
+    })
+end
+
+
+function VehicleDeliveryTruck.onRunMachineLoaded(run, vehicles)
+    run.machines = {}
+    for _, vehicle in ipairs(vehicles or {}) do
+        table.insert(run.machines, vehicle)
+    end
+    run.state = "waiting"
+    local now = getGameTime()
+    if now ~= nil then
+        run.deadline = now + VehicleDeliveryTruck.WAIT_HOURS * 3600000
+    else
+        warn("Spielzeit nicht verfuegbar -- der Fahrer laedt nicht selbst ab.")
+    end
+    log("'%s' steht auf dem Sattelzug am Lieferpunkt von Farm %d.", tostring(run.order.itemName), run.farmId)
+    VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyTruckArrived"), tostring(run.order.itemName),
+        VehicleDeliveryTruck.WAIT_HOURS))
+end
+
+
+---Lieferfahrt vor dem Laden der Maschine abbrechen: Zug weg, Maschine direkt liefern.
+function VehicleDeliveryTruck.abortRun(run, reason)
+    warn("Lieferfahrt fuer '%s' abgebrochen: %s -- Lieferung ohne Sattelzug.", tostring(run.order.itemName), reason)
+    VehicleDeliveryTruck.finishRun(run)
+    VehicleDeliveryTruck.deliverWithoutTruck(run.order)
+end
+
+
+function VehicleDeliveryTruck.deliverWithoutTruck(order)
+    local spawn, blocked = nil, false
+    if VehicleDeliveryPoint ~= nil then
+        spawn, blocked = VehicleDeliveryPoint.findSpawn(order, {})
+    end
+    if spawn == nil and blocked then
+        VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyPointBlocked"), tostring(order.itemName)))
+    end
+    VehicleDelivery.deliverOrder(order, 0, spawn)
+end
+
+
+---Zug und Auflieger loeschen und die Lieferfahrt austragen.
+function VehicleDeliveryTruck.finishRun(run)
+    deleteCombination(run.truck, run.trailerParts)
+    run.truck = nil
+    run.trailer = nil
+    run.trailerParts = {}
+    run.state = "done"
+    for i = #VehicleDeliveryTruck.runs, 1, -1 do
+        if VehicleDeliveryTruck.runs[i] == run then
+            table.remove(VehicleDeliveryTruck.runs, i)
+        end
+    end
+end
+
+
+---Steht die Maschine (Wurzel) noch auf dem Deck? Nur waagerecht geprueft.
+function VehicleDeliveryTruck.getIsOnDeck(run, machine)
+    local mx, my, mz = getWorldTranslation(machine.rootNode)
+    local lx, _, lz = worldToLocal(run.trailer.rootNode, mx, my, mz)
+    local halfLength = run.deck.length * 0.5 + VehicleDeliveryTruck.DECK_MARGIN_END
+    return math.abs(lx) <= VehicleDeliveryTruck.DECK_MARGIN_SIDE and math.abs(lz - run.deck.centerZ) <= halfLength
+end
+
+
+function VehicleDeliveryTruck.updateWaitingRun(run)
+    local name = tostring(run.order.itemName)
+    if not getIsUsable(run.truck) or not getIsUsable(run.trailer) then
+        log("Sattelzug fuer '%s' ist nicht mehr da -- Lieferfahrt beendet.", name)
+        VehicleDeliveryTruck.finishRun(run)
+        return
+    end
+
+    local onDeck = {}
+    for _, machine in ipairs(run.machines) do
+        if getIsUsable(machine) and VehicleDeliveryTruck.getIsOnDeck(run, machine) then
+            table.insert(onDeck, machine)
+        end
+    end
+
+    if #onDeck == 0 then
+        run.offDeckSince = run.offDeckSince or VehicleDeliveryTruck.timer
+        if VehicleDeliveryTruck.timer - run.offDeckSince >= VehicleDeliveryTruck.DEPART_DELAY
+            and not getIsControlled(run.truck) then
+            log("'%s' abgeladen -- Sattelzug faehrt ab.", name)
+            VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyTruckDeparted"), name))
+            VehicleDeliveryTruck.finishRun(run)
+        end
+        return
+    end
+    run.offDeckSince = nil
+
+    local now = getGameTime()
+    if run.deadline == nil or now == nil or now < run.deadline or getIsControlled(run.truck) then
+        return
+    end
+    for _, machine in ipairs(onDeck) do
+        if getIsControlled(machine) then
+            return
+        end
+    end
+    VehicleDeliveryTruck.unloadByDriver(run, onDeck, now)
+end
+
+
+---Wartezeit vorbei: Der Fahrer stellt die Maschine(n) am Lieferpunkt ab und faehrt.
+function VehicleDeliveryTruck.unloadByDriver(run, machines, now)
+    local name = tostring(run.order.itemName)
+    local ignore = { [run.truck] = true }
+    for _, part in ipairs(run.trailerParts) do
+        ignore[part] = true
+    end
+    for _, machine in ipairs(machines) do
+        ignore[machine] = true
+    end
+
+    local _, trailerY, _ = getWorldTranslation(run.trailer.rootNode)
+    local deckY = trailerY + run.deck.relY
+    local itemRotation = VehicleDeliveryPoint.getItemRotation(run.order.storeItem)
+    local states = {}
+    local placements = {}
+    for _, machine in ipairs(machines) do
+        local size = machine.size or {}
+        local spot = VehicleDeliveryPoint.findSpot(run.point, size.width or 3, size.length or 6, size.height or 3,
+            itemRotation, states, run.farmId, ignore)
+        if spot == nil then
+            log("Kein freier Platz zum Abladen von '%s' -- der Fahrer wartet noch.", name)
+            run.deadline = now + VehicleDeliveryTruck.RETRY_UNLOAD_MS
+            return
+        end
+        -- Wurzel ueber der Auflageflaeche wie auf dem Deck; Mitte der Stellflaeche
+        -- liegt um widthOffset/lengthOffset neben der Wurzel.
+        local _, rootY, _ = getWorldTranslation(machine.rootNode)
+        local lift = math.max(0, math.min(1.5, rootY - deckY))
+        local wo, lo = size.widthOffset or 0, size.lengthOffset or 0
+        local cosY, sinY = math.cos(spot.ry), math.sin(spot.ry)
+        table.insert(placements, {
+            machine = machine,
+            x = spot.x - (wo * cosY + lo * sinY),
+            y = spot.y + lift,
+            z = spot.z - (-wo * sinY + lo * cosY),
+            ry = spot.ry,
+        })
+    end
+
+    deleteCombination(run.truck, run.trailerParts)
+    run.truck = nil
+    run.trailer = nil
+    run.trailerParts = {}
+    for _, placement in ipairs(placements) do
+        local machine = placement.machine
+        machine:removeFromPhysics()
+        machine:setAbsolutePosition(placement.x, placement.y, placement.z, 0, placement.ry, 0)
+        machine:addToPhysics()
+    end
+    log("Wartezeit vorbei -- der Fahrer hat '%s' am Lieferpunkt von Farm %d abgeladen.", name, run.farmId)
+    VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyTruckUnloaded"), name))
+    VehicleDeliveryTruck.finishRun(run)
+end
+
+
+---Laeuft jeden Frame (ueber VehicleDelivery:update), prueft alle CHECK_INTERVAL ms.
+function VehicleDeliveryTruck.update(dt)
+    if g_server == nil or #VehicleDeliveryTruck.runs == 0 then
+        return
+    end
+    VehicleDeliveryTruck.timer = VehicleDeliveryTruck.timer + dt
+    VehicleDeliveryTruck.checkTimer = VehicleDeliveryTruck.checkTimer + dt
+    if VehicleDeliveryTruck.checkTimer < VehicleDeliveryTruck.CHECK_INTERVAL then
+        return
+    end
+    VehicleDeliveryTruck.checkTimer = 0
+
+    local runs = {}
+    for _, run in ipairs(VehicleDeliveryTruck.runs) do
+        table.insert(runs, run)
+    end
+    for _, run in ipairs(runs) do
+        if run.state == "settling" and VehicleDeliveryTruck.timer >= run.settleUntil then
+            VehicleDeliveryTruck.loadRunMachine(run)
+        elseif run.state == "waiting" then
+            VehicleDeliveryTruck.updateWaitingRun(run)
+        end
+    end
+end
+
+
+---Auftraege, deren Maschine noch nicht auf dem Zug steht. Werden beim Speichern
+-- als offene Bestellung mitgespeichert, damit nichts verloren geht.
+function VehicleDeliveryTruck.getUnfinishedOrders()
+    local orders = {}
+    for _, run in ipairs(VehicleDeliveryTruck.runs) do
+        if run.state == "truck" or run.state == "parts" or run.state == "settling" then
+            table.insert(orders, run.order)
+        end
+    end
+    return orders
+end
+
+
+function VehicleDeliveryTruck.consoleUnloadNow()
+    local count = 0
+    for _, run in ipairs(VehicleDeliveryTruck.runs) do
+        if run.state == "waiting" then
+            run.deadline = 0
+            count = count + 1
+        end
+    end
+    return string.format("%d Sattelzug/-zuege laden gleich selbst ab.", count)
+end
+
+
 -- ========================= Konsolenbefehle =========================
 
 function VehicleDeliveryTruck.consoleSpawn(_, truckKey, trailerKey, extra, ...)
@@ -593,21 +1050,7 @@ function VehicleDeliveryTruck.removeAll()
     end
     VehicleDeliveryTruck.machines = {}
 
-    -- Teile von hinten nach vorne abkoppeln und loeschen.
-    local parts = VehicleDeliveryTruck.trailerParts
-    for i = #parts, 1, -1 do
-        local part = parts[i]
-        local parent = parts[i - 1] or VehicleDeliveryTruck.truck
-        if getIsUsable(parent) and getIsUsable(part) and parent.detachImplementByObject ~= nil then
-            parent:detachImplementByObject(part, true)
-        end
-        if getIsUsable(part) then
-            part:delete()
-        end
-    end
-    if getIsUsable(VehicleDeliveryTruck.truck) then
-        VehicleDeliveryTruck.truck:delete()
-    end
+    deleteCombination(VehicleDeliveryTruck.truck, VehicleDeliveryTruck.trailerParts)
     VehicleDeliveryTruck.truck = nil
     VehicleDeliveryTruck.trailer = nil
     VehicleDeliveryTruck.trailerParts = {}
@@ -631,10 +1074,15 @@ function VehicleDeliveryTruck.install()
     addConsoleCommand("vdTruckRamps", "Rampen des Test-Aufliegers auf/zu", "consoleRamps", VehicleDeliveryTruck)
     addConsoleCommand("vdTruckInfo", "Joints und Ladeflaechen-Profil ins Log", "consoleInfo", VehicleDeliveryTruck)
     addConsoleCommand("vdTruckRemove", "Test-Sattelzug und Maschinen entfernen", "consoleRemove", VehicleDeliveryTruck)
+    addConsoleCommand("vdTruckUnload", "Wartende Liefer-Sattelzuege sofort selbst abladen lassen (Test)",
+        "consoleUnloadNow", VehicleDeliveryTruck)
     VehicleDeliveryTruck.installed = true
 end
 
 function VehicleDeliveryTruck.uninstall()
+    VehicleDeliveryTruck.runs = {}
+    VehicleDeliveryTruck.timer = 0
+    VehicleDeliveryTruck.checkTimer = 0
     if not VehicleDeliveryTruck.installed or removeConsoleCommand == nil then
         return
     end
@@ -643,6 +1091,7 @@ function VehicleDeliveryTruck.uninstall()
     removeConsoleCommand("vdTruckRamps")
     removeConsoleCommand("vdTruckInfo")
     removeConsoleCommand("vdTruckRemove")
+    removeConsoleCommand("vdTruckUnload")
     VehicleDeliveryTruck.truck = nil
     VehicleDeliveryTruck.trailer = nil
     VehicleDeliveryTruck.trailerParts = {}

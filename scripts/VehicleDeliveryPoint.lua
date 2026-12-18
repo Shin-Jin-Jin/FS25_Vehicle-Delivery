@@ -316,6 +316,12 @@ function VehicleDeliveryPoint:onSpotOverlap(hitObjectId)
     if getHasTrigger ~= nil and getHasTrigger(hitObjectId) then
         return true
     end
+    if self.overlapIgnore ~= nil and g_currentMission ~= nil and g_currentMission.nodeToObject ~= nil then
+        local object = g_currentMission.nodeToObject[hitObjectId]
+        if object ~= nil and self.overlapIgnore[object] then
+            return true
+        end
+    end
     self.overlapHits = self.overlapHits + 1
     return false
 end
@@ -348,31 +354,25 @@ function VehicleDeliveryPoint:onFloorRaycast(hitObjectId, x, y, z)
 end
 
 
----Sucht fuer einen faelligen Auftrag einen freien Platz am Lieferpunkt seiner Farm.
+---Sucht am Lieferpunkt einen freien Platz fuer eine Stellflaeche (Breite x Laenge).
 -- Das erste Fahrzeug einer Lieferrunde steht mittig auf dem Punkt, weitere reihen
 -- sich rechts daneben. Ist ein Platz belegt, wird meterweise weitergerueckt.
--- @param table states je Farm der Stand der Reihe in dieser Lieferrunde
--- @return table|nil spawn {x, y, z, ry}; nil = Haendler
--- @return boolean blocked true, wenn ein Lieferpunkt da ist, aber kein Platz frei war
-function VehicleDeliveryPoint.findSpawn(order, states)
-    if order == nil or order.ownerFarmId == nil or g_terrainNode == nil then
-        return nil, false
+-- @param table point {x, z, ry}
+-- @param table states je stateKey der Stand der Reihe in dieser Lieferrunde
+-- @param table ignore optional: Fahrzeuge, die bei der Pruefung nicht stoeren
+-- @return table|nil spot {x, y, z, ry, offset, ground}
+function VehicleDeliveryPoint.findSpot(point, width, length, height, itemRotation, states, stateKey, ignore)
+    if point == nil or g_terrainNode == nil then
+        return nil
     end
-    local point = VehicleDeliveryPoint.getPoint(order.ownerFarmId)
-    if point == nil then
-        return nil, false
-    end
-
-    local width, length, height = VehicleDeliveryPoint.getOrderSize(order)
-    local itemRotation = VehicleDeliveryPoint.getItemRotation(order.storeItem)
-    local yaw = point.ry + itemRotation
+    local yaw = point.ry + (itemRotation or 0)
     -- Platzbedarf entlang der Reihe (bei quer gedrehten Store-Items die Laenge).
-    local halfSide = 0.5 * (math.abs(math.cos(itemRotation)) * width + math.abs(math.sin(itemRotation)) * length)
+    local halfSide = 0.5 * (math.abs(math.cos(itemRotation or 0)) * width + math.abs(math.sin(itemRotation or 0)) * length)
 
-    local state = states[order.ownerFarmId]
+    local state = states[stateKey]
     if state == nil then
         state = {}
-        states[order.ownerFarmId] = state
+        states[stateKey] = state
     end
     local start = 0
     if state.nextEdge ~= nil then
@@ -382,20 +382,46 @@ function VehicleDeliveryPoint.findSpawn(order, states)
     -- Rechts in Blickrichtung (Blick entlang +z -> rechts ist -x).
     local rightX, rightZ = -math.cos(point.ry), math.sin(point.ry)
     local offset = start
+    VehicleDeliveryPoint.overlapIgnore = ignore
+    local spot = nil
     while offset <= start + VehicleDeliveryPoint.SEARCH_MAX do
         local cx, cz = point.x + rightX * offset, point.z + rightZ * offset
         local free, ground = VehicleDeliveryPoint.getIsSpotFree(cx, cz, yaw, width * 0.5, length * 0.5, height)
         if free then
             state.nextEdge = offset + halfSide + VehicleDeliveryPoint.GAP
             local y = VehicleDeliveryPoint.getSpawnHeight(cx, cz, ground)
-            return { x = cx, y = y, z = cz, ry = yaw }, false
+            spot = { x = cx, y = y, z = cz, ry = yaw, offset = offset, ground = ground }
+            break
         end
         offset = offset + VehicleDeliveryPoint.SEARCH_STEP
     end
+    VehicleDeliveryPoint.overlapIgnore = nil
+    return spot
+end
 
-    Logging.info("VehicleDelivery: Lieferpunkt von Farm %d belegt -- '%s' geht zum Haendler.",
-        order.ownerFarmId, tostring(order.itemName))
-    return nil, true
+
+---Freier Platz fuer einen faelligen Auftrag am Lieferpunkt seiner Farm.
+-- @return table|nil spawn {x, y, z, ry}; nil = Haendler
+-- @return boolean blocked true, wenn ein Lieferpunkt da ist, aber kein Platz frei war
+function VehicleDeliveryPoint.findSpawn(order, states)
+    if order == nil or order.ownerFarmId == nil then
+        return nil, false
+    end
+    local point = VehicleDeliveryPoint.getPoint(order.ownerFarmId)
+    if point == nil then
+        return nil, false
+    end
+    local width, length, height = VehicleDeliveryPoint.getOrderSize(order)
+    local spot = VehicleDeliveryPoint.findSpot(point, width, length, height,
+        VehicleDeliveryPoint.getItemRotation(order.storeItem), states, order.ownerFarmId)
+    if spot == nil then
+        Logging.info("VehicleDelivery: Lieferpunkt von Farm %d belegt -- '%s' geht zum Haendler.",
+            order.ownerFarmId, tostring(order.itemName))
+        return nil, true
+    end
+    Logging.info("VehicleDelivery: '%s' wird am Lieferpunkt von Farm %d abgestellt (%.1f m neben dem Punkt).",
+        tostring(order.itemName), order.ownerFarmId, spot.offset)
+    return spot, false
 end
 
 

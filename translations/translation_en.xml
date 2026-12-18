@@ -74,5 +74,8 @@
         <text name="vd_pointNoPermission" text="No permission to change the delivery point."/>
         <text name="vd_notifyPointBlocked" text="Delivery point blocked: %s was delivered to the dealer."/>
         <text name="vd_conflictDeliveryPoints" text="The mod “Delivery Points” is active.\n\nBoth mods change how vehicles are bought. To keep them from clashing, purchases have no delivery time while “Delivery Points” is active.\n\nVehicles already ordered will still be delivered."/>
+        <text name="vd_notifyTruckArrived" text="Truck with %s is waiting at the delivery point. The driver waits %d hours, then unloads it himself."/>
+        <text name="vd_notifyTruckUnloaded" text="The driver unloaded %s and left."/>
+        <text name="vd_notifyTruckDeparted" text="%s is unloaded, the truck is leaving."/>
     </texts>
 </l10n>

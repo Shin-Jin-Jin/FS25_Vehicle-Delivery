@@ -74,5 +74,8 @@
         <text name="vd_pointNoPermission" text="Pas l’autorisation de modifier le point de livraison."/>
         <text name="vd_notifyPointBlocked" text="Point de livraison occupé : %s a été livré chez le concessionnaire."/>
         <text name="vd_conflictDeliveryPoints" text="Le mod « Delivery Points » est actif.\n\nLes deux mods modifient l’achat de véhicules. Pour éviter les conflits, les achats n’ont pas de délai de livraison tant que « Delivery Points » est actif.\n\nLes véhicules déjà commandés seront toujours livrés."/>
+        <text name="vd_notifyTruckArrived" text="Le camion avec %s attend au point de livraison. Le chauffeur attend %d heures, puis le décharge lui-même."/>
+        <text name="vd_notifyTruckUnloaded" text="Le chauffeur a déchargé %s et est reparti."/>
+        <text name="vd_notifyTruckDeparted" text="%s est déchargé, le camion repart."/>
     </texts>
 </l10n>

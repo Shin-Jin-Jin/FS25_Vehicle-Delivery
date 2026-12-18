@@ -74,5 +74,8 @@
         <text name="vd_pointNoPermission" text="Keine Berechtigung, den Lieferpunkt zu ändern."/>
         <text name="vd_notifyPointBlocked" text="Lieferpunkt belegt: %s wurde zum Händler geliefert."/>
         <text name="vd_conflictDeliveryPoints" text="Die Mod „Delivery Points“ ist aktiv.\n\nBeide Mods greifen in den Fahrzeugkauf ein. Damit sie sich nicht stören, haben Käufe keine Lieferzeit, solange „Delivery Points“ aktiv ist.\n\nBereits bestellte Fahrzeuge werden weiter ausgeliefert."/>
+        <text name="vd_notifyTruckArrived" text="Sattelzug mit %s steht am Lieferpunkt. Der Fahrer wartet %d Stunden, dann lädt er selbst ab."/>
+        <text name="vd_notifyTruckUnloaded" text="Der Fahrer hat %s abgeladen und ist abgefahren."/>
+        <text name="vd_notifyTruckDeparted" text="%s ist abgeladen, der Sattelzug fährt ab."/>
     </texts>
 </l10n>

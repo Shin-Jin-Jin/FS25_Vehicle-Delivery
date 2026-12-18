@@ -1486,22 +1486,27 @@ function VehicleDelivery.advanceDeliveries(gameHours)
     for _, order in ipairs(due) do
         if VehicleDelivery.DEBUG then Logging.info("VehicleDelivery: LIEFERUNG '%s' eingetroffen -- lade Fahrzeug...", tostring(order.itemName)) end
 
-        local spawn, blocked = nil, false
-        if VehicleDeliveryPoint ~= nil then
-            spawn, blocked = VehicleDeliveryPoint.findSpawn(order, pointStates)
-        end
-        if spawn ~= nil then
-            VehicleDelivery.deliverOrder(order, 0, spawn)
-        else
-            if blocked then
-                VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyPointBlocked"), tostring(order.itemName)))
+        -- Mit Lieferpunkt zuerst per Sattelzug (laeuft asynchron weiter);
+        -- geht das nicht, direkt an den Punkt, ohne Punkt zum Haendler.
+        local byTruck = VehicleDeliveryTruck ~= nil and VehicleDeliveryTruck.startDelivery(order, pointStates)
+        if not byTruck then
+            local spawn, blocked = nil, false
+            if VehicleDeliveryPoint ~= nil then
+                spawn, blocked = VehicleDeliveryPoint.findSpawn(order, pointStates)
             end
-            local halfWidth = VehicleDelivery.getOrderHalfWidth(order)
-            -- Vor dem Spawn: um halbe eigene Breite weiterruecken (Mitte des naechsten Platzes)
-            accumOffset = accumOffset + halfWidth
-            VehicleDelivery.deliverOrder(order, accumOffset)
-            -- Danach: restliche halbe Breite + Abstand fuer den naechsten
-            accumOffset = accumOffset + halfWidth + VehicleDelivery.DELIVERY_GAP
+            if spawn ~= nil then
+                VehicleDelivery.deliverOrder(order, 0, spawn)
+            else
+                if blocked then
+                    VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyPointBlocked"), tostring(order.itemName)))
+                end
+                local halfWidth = VehicleDelivery.getOrderHalfWidth(order)
+                -- Vor dem Spawn: um halbe eigene Breite weiterruecken (Mitte des naechsten Platzes)
+                accumOffset = accumOffset + halfWidth
+                VehicleDelivery.deliverOrder(order, accumOffset)
+                -- Danach: restliche halbe Breite + Abstand fuer den naechsten
+                accumOffset = accumOffset + halfWidth + VehicleDelivery.DELIVERY_GAP
+            end
         end
     end
 
@@ -1649,6 +1654,7 @@ function VehicleDelivery.deliverOrder(order, sideOffset, spawn)
         licensePlateData = order.licensePlateData,
         order = order,
         chargedPayment = chargedPayment,
+        spawn = spawn,
     })
 end
 
@@ -1683,6 +1689,9 @@ function VehicleDelivery.onDelivered(_, loadedVehicles, loadingState, args)
         end
         Logging.warning("VehicleDelivery: '%s' konnte nicht geliefert werden -- Auftrag wiederhergestellt.", name)
         VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyDeliveryFailed"), name))
+        if args.spawn ~= nil and args.spawn.onFailed ~= nil then
+            args.spawn.onFailed()
+        end
         return
     end
     if order ~= nil then
@@ -1707,6 +1716,13 @@ function VehicleDelivery.onDelivered(_, loadedVehicles, loadingState, args)
         end
     end
 
+    -- Lieferfahrt per Sattelzug: eigene Meldung bei Ankunft.
+    if args.spawn ~= nil and args.spawn.onLoaded ~= nil then
+        args.spawn.onLoaded(loadedVehicles)
+    end
+    if args.spawn ~= nil and args.spawn.silent then
+        return
+    end
     if VehicleDeliveryNotifyEvent ~= nil then
         VehicleDeliveryNotifyEvent.broadcast("delivered", name, 0)
     else
@@ -1930,7 +1946,7 @@ function VehicleDelivery.onSaveGame(missionInfo)
     end
 
     local i = 0
-    for _, order in ipairs(VehicleDelivery.pendingDeliveries) do
+    for _, order in ipairs(VehicleDelivery.getOrdersToSave()) do
         if order.xmlFilename ~= nil and order.daysLeft ~= nil then
             local key = string.format("vehicleDelivery.order(%d)", i)
             VehicleDelivery.assignOrderId(order)
@@ -2009,6 +2025,22 @@ function VehicleDelivery.onSaveGame(missionInfo)
     xmlFile:save()
     xmlFile:delete()
     if VehicleDelivery.DEBUG then Logging.info("VehicleDelivery: %d Lieferauftrag/-auftraege gespeichert.", i) end
+end
+
+
+---Offene Bestellungen plus Lieferfahrten, deren Maschine noch nicht auf dem
+-- Sattelzug steht (sonst gingen sie beim Speichern in diesem Moment verloren).
+function VehicleDelivery.getOrdersToSave()
+    local orders = {}
+    for _, order in ipairs(VehicleDelivery.pendingDeliveries) do
+        table.insert(orders, order)
+    end
+    if VehicleDeliveryTruck ~= nil and VehicleDeliveryTruck.getUnfinishedOrders ~= nil then
+        for _, order in ipairs(VehicleDeliveryTruck.getUnfinishedOrders()) do
+            table.insert(orders, order)
+        end
+    end
+    return orders
 end
 
 
@@ -2227,6 +2259,14 @@ function VehicleDelivery:loadMap(filename)
         if VehicleDelivery.DEBUG then Logging.info("VehicleDelivery: Auftragsliste beim Server angefordert (Client-Beitritt).") end
     end
 end
+
+---Jeden Frame: Lieferfahrten per Sattelzug weiterfuehren (nur Server).
+function VehicleDelivery:update(dt)
+    if VehicleDeliveryTruck ~= nil and VehicleDeliveryTruck.update ~= nil then
+        VehicleDeliveryTruck.update(dt)
+    end
+end
+
 
 function VehicleDelivery:deleteMap()
     if VehicleDeliveryTruck ~= nil then

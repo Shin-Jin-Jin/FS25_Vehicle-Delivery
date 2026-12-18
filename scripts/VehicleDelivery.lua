@@ -23,6 +23,9 @@ VehicleDelivery.modName = g_currentModName
 -- auch auf dem dedizierten Server da, anders als die GUI).
 source(VehicleDelivery.dir .. "scripts/VehicleDeliverySyncEvent.lua")
 
+-- Prototyp Hof-Lieferung per Sattelzug (nur Testbefehle vdTruck*).
+source(VehicleDelivery.dir .. "scripts/VehicleDeliveryTruck.lua")
+
 -- GUI-Dateien nur auf dem Client laden. Ein dedizierter Server hat keine
 -- GUI-Basisklassen (TabbedMenuFrameElement fehlt) -- dann wuerde schon die
 -- Klassendeklaration beim Laden crashen und die Mod waere server-inkompatibel.
@@ -2162,6 +2165,11 @@ function VehicleDelivery:loadMap(filename)
         if VehicleDelivery.DEBUG then Logging.info("VehicleDelivery: Dedizierter Server erkannt -- GUI uebersprungen.") end
     end
 
+    -- Prototyp: Testbefehle fuer den Sattelzug (vdTruckSpawn, vdTruckLoad, ...).
+    if VehicleDeliveryTruck ~= nil then
+        VehicleDeliveryTruck.install()
+    end
+
     -- MP: Ein Client (nicht der Server) fordert beim Beitritt die aktuelle
     -- Auftragsliste vom Server an. Im Singleplayer/als Host ist g_server gesetzt
     -- und es passiert nichts (die Liste ist ohnehin lokal vorhanden).
@@ -2172,6 +2180,9 @@ function VehicleDelivery:loadMap(filename)
 end
 
 function VehicleDelivery:deleteMap()
+    if VehicleDeliveryTruck ~= nil then
+        VehicleDeliveryTruck.uninstall()
+    end
 end
 
 

@@ -172,9 +172,35 @@ end
 
 -- ==================== Kartenmarkierung (nur Client) ====================
 
+-- Eigene MapHotspot-Klasse mit festem Icon (Muster wie EasyDevControls).
+-- Ein PlaceableHotspot ohne Placeable hat kein Icon und wirft beim Zeichnen
+-- der Karte Fehler (PlaceableHotspot.lua:225 "index nil with 'width'").
+if MapHotspot ~= nil then
+    VehicleDeliveryHotspot = {}
+    local VehicleDeliveryHotspot_mt = Class(VehicleDeliveryHotspot, MapHotspot)
+
+    function VehicleDeliveryHotspot.new(name)
+        local self = MapHotspot.new(VehicleDeliveryHotspot_mt)
+        self.vdName = name
+        self.width, self.height = getNormalizedScreenValues(40, 40)
+        self.icon = g_overlayManager:createOverlay("mapHotspots.other", 0, 0, self.width, self.height)
+        self:setColor(1, 0.6, 0.1, 1)
+        return self
+    end
+
+    function VehicleDeliveryHotspot:getCategory()
+        return MapHotspot.CATEGORY_OTHER
+    end
+
+    function VehicleDeliveryHotspot:getName()
+        return self.vdName
+    end
+end
+
+
 function VehicleDeliveryPoint.refreshHotspot()
-    if g_dedicatedServer ~= nil or g_currentMission == nil or PlaceableHotspot == nil
-        or g_currentMission.addMapHotspot == nil then
+    if g_dedicatedServer ~= nil or g_currentMission == nil or VehicleDeliveryHotspot == nil
+        or g_overlayManager == nil or g_currentMission.addMapHotspot == nil then
         return
     end
     local point = VehicleDeliveryPoint.getPoint(VehicleDeliveryPoint.getLocalFarmId())
@@ -183,11 +209,7 @@ function VehicleDeliveryPoint.refreshHotspot()
         return
     end
     if VehicleDeliveryPoint.hotspot == nil then
-        local hotspot = PlaceableHotspot.new()
-        if PlaceableHotspot.TYPE ~= nil and PlaceableHotspot.TYPE.UNLOADING ~= nil then
-            hotspot:setPlaceableType(PlaceableHotspot.TYPE.UNLOADING)
-        end
-        hotspot:setName(g_i18n:getText("vd_pointHotspot"))
+        local hotspot = VehicleDeliveryHotspot.new(g_i18n:getText("vd_pointHotspot"))
         g_currentMission:addMapHotspot(hotspot)
         VehicleDeliveryPoint.hotspot = hotspot
     end
@@ -563,6 +585,9 @@ function VehicleDeliveryPoint.install()
         return
     end
     VehicleDeliveryPoint.installed = true
+    if VehicleDeliveryHotspot == nil and g_dedicatedServer == nil then
+        Logging.warning("VehicleDelivery: MapHotspot nicht verfuegbar -- Lieferpunkt ohne Kartenmarkierung.")
+    end
     if addConsoleCommand ~= nil then
         addConsoleCommand("vdPointInfo", "Lieferpunkte aller Farmen anzeigen", "consoleInfo", VehicleDeliveryPoint)
         addConsoleCommand("vdDeliverNow", "Offene Lieferungen sofort ausliefern (Test)", "consoleDeliverNow",

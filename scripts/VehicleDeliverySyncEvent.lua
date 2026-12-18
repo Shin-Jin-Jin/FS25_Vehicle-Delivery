@@ -22,6 +22,7 @@ function VehicleDeliverySyncEvent.new(orders)
     self.downpaymentEnabled = VehicleDelivery.downpaymentEnabled == true
     self.delaysEnabled = VehicleDelivery.delaysEnabled == true
     self.customsEnabled = VehicleDelivery.customsEnabled == true
+    self.deliveryPoints = (VehicleDeliveryPoint ~= nil and VehicleDeliveryPoint.points) or {}
     return self
 end
 
@@ -60,6 +61,9 @@ function VehicleDeliverySyncEvent:writeStream(streamId, connection)
         streamWriteFloat32(streamId, order.customsRate or 0)
         streamWriteInt32(streamId, order.customsFee or 0)
     end
+
+    -- Lieferpunkte aller Farmen (jeder Client zeigt den seiner Farm).
+    VehicleDeliveryPoint.writeStream(streamId, self.deliveryPoints)
 end
 
 
@@ -95,6 +99,7 @@ function VehicleDeliverySyncEvent:readStream(streamId, connection)
         order.customsFee = streamReadInt32(streamId)
         self.orders[i] = order
     end
+    self.deliveryPoints = VehicleDeliveryPoint.readStream(streamId)
     self:run(connection)
 end
 
@@ -113,6 +118,10 @@ function VehicleDeliverySyncEvent:run(connection)
         VehicleDelivery.downpaymentEnabled = self.downpaymentEnabled
         VehicleDelivery.delaysEnabled = self.delaysEnabled
         VehicleDelivery.customsEnabled = self.customsEnabled
+        if VehicleDeliveryPoint ~= nil then
+            VehicleDeliveryPoint.points = self.deliveryPoints or {}
+            VehicleDeliveryPoint.onPointsChanged()
+        end
         if VehicleDeliverySettings ~= nil then
             VehicleDeliverySettings.refreshState()
         end

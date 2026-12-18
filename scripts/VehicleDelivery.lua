@@ -26,6 +26,9 @@ source(VehicleDelivery.dir .. "scripts/VehicleDeliverySyncEvent.lua")
 -- Prototyp Hof-Lieferung per Sattelzug (nur Testbefehle vdTruck*).
 source(VehicleDelivery.dir .. "scripts/VehicleDeliveryTruck.lua")
 
+-- Lieferpunkt pro Hof (Lieferung dorthin statt zum Haendler).
+source(VehicleDelivery.dir .. "scripts/VehicleDeliveryPoint.lua")
+
 -- GUI-Dateien nur auf dem Client laden. Ein dedizierter Server hat keine
 -- GUI-Basisklassen (TabbedMenuFrameElement fehlt) -- dann wuerde schon die
 -- Klassendeklaration beim Laden crashen und die Mod waere server-inkompatibel.
@@ -49,6 +52,10 @@ VehicleDelivery.DAYS_PER_HOP = 2
 
 -- Abstand (m) zwischen mehreren am selben Tag gelieferten Fahrzeugen.
 VehicleDelivery.DELIVERY_GAP = 1.5
+
+-- Mods, die ebenfalls in den Fahrzeugkauf eingreifen. Ist eine davon aktiv,
+-- bleibt der Kauf ohne Lieferzeit (Hinweis beim Spielstart).
+VehicleDelivery.CONFLICT_MODS = { "FS25_DeliveryPoints" }
 
 VehicleDelivery.DEFAULT_REGION        = "EU"
 VehicleDelivery.DEFAULT_PLAYER_REGION = "EU"
@@ -225,6 +232,9 @@ end
 ---Wird dieser Kauf als Bestellung mit Lieferzeit abgewickelt?
 -- Gebraucht, Miete, kostenlos, In-App und Sofort-Kategorien: nein.
 function VehicleDelivery.getIsDelayedPurchase(storeItem, saleItem, leaseVehicle, isFreeOfCharge)
+    if VehicleDelivery.conflictModName ~= nil then
+        return false
+    end
     if storeItem == nil or storeItem.isInAppPurchase then
         return false
     end
@@ -1468,18 +1478,31 @@ function VehicleDelivery.advanceDeliveries(gameHours)
         end
     end
 
-    -- Faellige mit seitlichem Versatz ausliefern, damit sie nicht ineinander stecken.
+    -- Faellige ausliefern: an den Lieferpunkt der Farm, sonst zum Haendler.
+    -- Am Haendler mit seitlichem Versatz, damit sie nicht ineinander stecken;
     -- accumOffset waechst pro Fahrzeug um dessen Breite (+ Abstand).
     local accumOffset = 0
+    local pointStates = {}
     for _, order in ipairs(due) do
         if VehicleDelivery.DEBUG then Logging.info("VehicleDelivery: LIEFERUNG '%s' eingetroffen -- lade Fahrzeug...", tostring(order.itemName)) end
 
-        local halfWidth = VehicleDelivery.getOrderHalfWidth(order)
-        -- Vor dem Spawn: um halbe eigene Breite weiterruecken (Mitte des naechsten Platzes)
-        accumOffset = accumOffset + halfWidth
-        VehicleDelivery.deliverOrder(order, accumOffset)
-        -- Danach: restliche halbe Breite + Abstand fuer den naechsten
-        accumOffset = accumOffset + halfWidth + VehicleDelivery.DELIVERY_GAP
+        local spawn, blocked = nil, false
+        if VehicleDeliveryPoint ~= nil then
+            spawn, blocked = VehicleDeliveryPoint.findSpawn(order, pointStates)
+        end
+        if spawn ~= nil then
+            VehicleDelivery.deliverOrder(order, 0, spawn)
+        else
+            if blocked then
+                VehicleDelivery.notify(string.format(g_i18n:getText("vd_notifyPointBlocked"), tostring(order.itemName)))
+            end
+            local halfWidth = VehicleDelivery.getOrderHalfWidth(order)
+            -- Vor dem Spawn: um halbe eigene Breite weiterruecken (Mitte des naechsten Platzes)
+            accumOffset = accumOffset + halfWidth
+            VehicleDelivery.deliverOrder(order, accumOffset)
+            -- Danach: restliche halbe Breite + Abstand fuer den naechsten
+            accumOffset = accumOffset + halfWidth + VehicleDelivery.DELIVERY_GAP
+        end
     end
 
     -- MP: Server schickt die aktualisierte Liste (Tage runter, faellige raus) an Clients.
@@ -1577,7 +1600,7 @@ end
 
 ---Laedt das Fahrzeug eines faelligen Auftrags an der gemerkten Shop-Position.
 -- Restzahlung inklusive gespeicherten Zollbetrags wird bei Lieferung bezahlt.
-function VehicleDelivery.deliverOrder(order, sideOffset)
+function VehicleDelivery.deliverOrder(order, sideOffset, spawn)
     if order == nil or order.storeItem == nil then
         Logging.warning("VehicleDelivery: deliverOrder ohne gueltige Auftragsdaten -- abgebrochen.")
         return
@@ -1600,8 +1623,12 @@ function VehicleDelivery.deliverOrder(order, sideOffset)
     data:setPropertyState(VehiclePropertyState.OWNED)
     data:setOwnerFarmId(order.ownerFarmId)
 
-    -- Position: an der beim Kauf gemerkten Shop-Stelle spawnen, ggf. seitlich versetzt.
-    if order.spawnX ~= nil then
+    -- Position: am Lieferpunkt (spawn), sonst an der beim Kauf gemerkten
+    -- Shop-Stelle, ggf. seitlich versetzt.
+    if spawn ~= nil then
+        data:setPosition(spawn.x, spawn.y, spawn.z)
+        data:setRotation(0, spawn.ry, 0)
+    elseif order.spawnX ~= nil then
         local px, pz = order.spawnX, order.spawnZ
         if sideOffset ~= 0 then
             -- seitlich = senkrecht zur Blickrichtung (yRot). Rechtsversatz.
@@ -1898,6 +1925,9 @@ function VehicleDelivery.onSaveGame(missionInfo)
     xmlFile:setBool("vehicleDelivery#delaysEnabled", VehicleDelivery.delaysEnabled)
     xmlFile:setBool("vehicleDelivery#customsEnabled", VehicleDelivery.customsEnabled)
     xmlFile:setInt("vehicleDelivery#nextOrderId", VehicleDelivery.nextOrderId)
+    if VehicleDeliveryPoint ~= nil then
+        VehicleDeliveryPoint.saveToXMLFile(xmlFile, "vehicleDelivery")
+    end
 
     local i = 0
     for _, order in ipairs(VehicleDelivery.pendingDeliveries) do
@@ -2012,6 +2042,9 @@ function VehicleDelivery.loadFromSavegame()
         VehicleDelivery.customsEnabled = xmlFile:getBool("vehicleDelivery#customsEnabled")
     end
     VehicleDelivery.nextOrderId = math.max(1, xmlFile:getInt("vehicleDelivery#nextOrderId") or 1)
+    if VehicleDeliveryPoint ~= nil then
+        VehicleDeliveryPoint.loadFromXMLFile(xmlFile, "vehicleDelivery")
+    end
     -- Freie IDs oberhalb aller gespeicherten IDs halten (auch bei Altauftraegen).
     xmlFile:iterate("vehicleDelivery.order", function(_, key)
         VehicleDelivery.nextOrderId = math.max(VehicleDelivery.nextOrderId,
@@ -2120,6 +2153,9 @@ function VehicleDelivery:loadMap(filename)
     VehicleDelivery.downpaymentEnabled = true
     VehicleDelivery.delaysEnabled = true
     VehicleDelivery.customsEnabled = true
+    if VehicleDeliveryPoint ~= nil then
+        VehicleDeliveryPoint.reset()
+    end
     local hadRegion = (VehicleDelivery.playerRegion ~= nil)
     VehicleDelivery.loadFromSavegame()
     local loadedRegion = (VehicleDelivery.playerRegion ~= nil)
@@ -2169,6 +2205,19 @@ function VehicleDelivery:loadMap(filename)
     if VehicleDeliveryTruck ~= nil then
         VehicleDeliveryTruck.install()
     end
+    if VehicleDeliveryPoint ~= nil then
+        VehicleDeliveryPoint.install()
+    end
+
+    -- Andere Kauf-Mod aktiv? Dann keine Lieferzeit (siehe getIsDelayedPurchase).
+    VehicleDelivery.conflictModName = VehicleDelivery.getActiveConflictMod()
+    if VehicleDelivery.conflictModName ~= nil then
+        Logging.warning("VehicleDelivery: %s ist aktiv -- Kauf ohne Lieferzeit, um Konflikte zu vermeiden.",
+            VehicleDelivery.conflictModName)
+    end
+    if g_messageCenter ~= nil and MessageType ~= nil and MessageType.CURRENT_MISSION_START ~= nil then
+        g_messageCenter:subscribeOneshot(MessageType.CURRENT_MISSION_START, VehicleDelivery.onMissionStarted, VehicleDelivery)
+    end
 
     -- MP: Ein Client (nicht der Server) fordert beim Beitritt die aktuelle
     -- Auftragsliste vom Server an. Im Singleplayer/als Host ist g_server gesetzt
@@ -2183,6 +2232,44 @@ function VehicleDelivery:deleteMap()
     if VehicleDeliveryTruck ~= nil then
         VehicleDeliveryTruck.uninstall()
     end
+    if VehicleDeliveryPoint ~= nil then
+        VehicleDeliveryPoint.uninstall()
+    end
+    if g_messageCenter ~= nil and MessageType ~= nil and MessageType.CURRENT_MISSION_START ~= nil then
+        g_messageCenter:unsubscribe(MessageType.CURRENT_MISSION_START, VehicleDelivery)
+    end
+end
+
+
+---Name der ersten aktiven Mod, die ebenfalls in den Fahrzeugkauf eingreift.
+function VehicleDelivery.getActiveConflictMod()
+    if g_modIsLoaded == nil then
+        return nil
+    end
+    for _, modName in ipairs(VehicleDelivery.CONFLICT_MODS) do
+        if g_modIsLoaded[modName] then
+            return modName
+        end
+    end
+    return nil
+end
+
+
+---Spielstart: Lieferpunkt auf der Karte zeigen, ggf. Hinweis auf Kauf-Mod.
+function VehicleDelivery.onMissionStarted()
+    if VehicleDeliveryPoint ~= nil then
+        VehicleDeliveryPoint.refreshHotspot()
+    end
+    if VehicleDelivery.conflictModName == nil or g_dedicatedServer ~= nil
+        or InfoDialog == nil or InfoDialog.show == nil then
+        return
+    end
+    local dialogType = nil
+    if DialogElement ~= nil then
+        dialogType = DialogElement.TYPE_WARNING or DialogElement.TYPE_INFO
+    end
+    local text = g_i18n:getText("vd_conflictDeliveryPoints"):gsub("\\n", "\n")
+    InfoDialog.show(text, nil, nil, dialogType)
 end
 
 

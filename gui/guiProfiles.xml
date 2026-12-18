@@ -100,6 +100,16 @@
         <textColor value="$preset_colorWhite_50" />
     </Profile>
 
+    <!-- Lieferpunkt-Anzeige rechts in der Kopfzeile -->
+    <Profile name="vd_deliveryPointText" extends="fs25_textDefault" with="anchorMiddleRight">
+        <size value="760px 30px" />
+        <position value="-20px 0px" />
+        <textSize value="18px" />
+        <textAlignment value="right" />
+        <textVerticalAlignment value="center" />
+        <textColor value="$preset_fs25_colorMainLight" />
+    </Profile>
+
     <!-- Lieferzeit-Anzeige im Shop-Kaufbildschirm -->
     <Profile name="vd_shopInfoBox" extends="baseReference" with="anchorTopLeft">
         <size value="320px 96px" />

@@ -62,5 +62,17 @@
         <text name="vd_durationDaysHours" text="%d jour(s), %d h"/>
         <text name="vd_notEnoughMoneyNow" text="Pas assez d’argent. Cette commande nécessite maintenant %s."/>
         <text name="vd_purchaseOrdered" text="Votre commande a été passée et est en route."/>
+        <text name="vd_pointSet" text="Point de livraison ici"/>
+        <text name="vd_pointClear" text="Supprimer le point de livraison"/>
+        <text name="vd_pointNone" text="Aucun point de livraison – livraison chez le concessionnaire"/>
+        <text name="vd_pointSetShort" text="Livraison au point de livraison"/>
+        <text name="vd_pointDistance" text="Livraison au point de livraison (à %.0f m)"/>
+        <text name="vd_pointHotspot" text="Point de livraison"/>
+        <text name="vd_notifyPointSet" text="Point de livraison défini. Les livraisons arrivent désormais ici."/>
+        <text name="vd_notifyPointCleared" text="Point de livraison supprimé. Les livraisons retournent chez le concessionnaire."/>
+        <text name="vd_pointInVehicle" text="Descendez du véhicule pour définir le point de livraison."/>
+        <text name="vd_pointNoPermission" text="Pas l’autorisation de modifier le point de livraison."/>
+        <text name="vd_notifyPointBlocked" text="Point de livraison occupé : %s a été livré chez le concessionnaire."/>
+        <text name="vd_conflictDeliveryPoints" text="Le mod « Delivery Points » est actif.\n\nLes deux mods modifient l’achat de véhicules. Pour éviter les conflits, les achats n’ont pas de délai de livraison tant que « Delivery Points » est actif.\n\nLes véhicules déjà commandés seront toujours livrés."/>
     </texts>
 </l10n>

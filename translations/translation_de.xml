@@ -62,5 +62,17 @@
         <text name="vd_durationDaysHours" text="%d Tag(e), %d Std."/>
         <text name="vd_notEnoughMoneyNow" text="Nicht genug Geld. Für diese Bestellung werden jetzt %s benötigt."/>
         <text name="vd_purchaseOrdered" text="Deine Bestellung wurde aufgegeben und ist auf dem Weg."/>
+        <text name="vd_pointSet" text="Lieferpunkt hier"/>
+        <text name="vd_pointClear" text="Lieferpunkt löschen"/>
+        <text name="vd_pointNone" text="Kein Lieferpunkt – Lieferung zum Händler"/>
+        <text name="vd_pointSetShort" text="Lieferung zum Lieferpunkt"/>
+        <text name="vd_pointDistance" text="Lieferung zum Lieferpunkt (%.0f m entfernt)"/>
+        <text name="vd_pointHotspot" text="Lieferpunkt"/>
+        <text name="vd_notifyPointSet" text="Lieferpunkt gesetzt. Lieferungen kommen ab jetzt hierher."/>
+        <text name="vd_notifyPointCleared" text="Lieferpunkt gelöscht. Lieferungen kommen wieder zum Händler."/>
+        <text name="vd_pointInVehicle" text="Steig aus, um den Lieferpunkt zu setzen."/>
+        <text name="vd_pointNoPermission" text="Keine Berechtigung, den Lieferpunkt zu ändern."/>
+        <text name="vd_notifyPointBlocked" text="Lieferpunkt belegt: %s wurde zum Händler geliefert."/>
+        <text name="vd_conflictDeliveryPoints" text="Die Mod „Delivery Points“ ist aktiv.\n\nBeide Mods greifen in den Fahrzeugkauf ein. Damit sie sich nicht stören, haben Käufe keine Lieferzeit, solange „Delivery Points“ aktiv ist.\n\nBereits bestellte Fahrzeuge werden weiter ausgeliefert."/>
     </texts>
 </l10n>

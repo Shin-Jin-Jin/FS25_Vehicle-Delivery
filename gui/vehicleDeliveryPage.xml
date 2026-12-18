@@ -5,6 +5,7 @@
         <!-- Kopfzeile mit Titel -->
         <GuiElement profile="fs25_menuHeaderPanel" size="0.805 0.1" position="0.0 0.074">
             <Text profile="fs25_menuHeaderTitle" id="categoryHeaderText" text="$l10n_vd_pageTitle"/>
+            <Text profile="vd_deliveryPointText" id="deliveryPointText" text="$l10n_vd_pointNone"/>
         </GuiElement>
 
         <ThreePartBitmap profile="fs25_lineSeparatorTopHighlighted" size="0.83 0.003"/>

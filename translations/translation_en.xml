@@ -62,5 +62,17 @@
         <text name="vd_durationDaysHours" text="%d day(s), %d h"/>
         <text name="vd_notEnoughMoneyNow" text="Not enough money. Placing this order requires %s now."/>
         <text name="vd_purchaseOrdered" text="Your order has been placed and is on its way."/>
+        <text name="vd_pointSet" text="Delivery point here"/>
+        <text name="vd_pointClear" text="Remove delivery point"/>
+        <text name="vd_pointNone" text="No delivery point – delivery to the dealer"/>
+        <text name="vd_pointSetShort" text="Delivery to the delivery point"/>
+        <text name="vd_pointDistance" text="Delivery to the delivery point (%.0f m away)"/>
+        <text name="vd_pointHotspot" text="Delivery point"/>
+        <text name="vd_notifyPointSet" text="Delivery point set. Deliveries now arrive here."/>
+        <text name="vd_notifyPointCleared" text="Delivery point removed. Deliveries go to the dealer again."/>
+        <text name="vd_pointInVehicle" text="Leave the vehicle to set the delivery point."/>
+        <text name="vd_pointNoPermission" text="No permission to change the delivery point."/>
+        <text name="vd_notifyPointBlocked" text="Delivery point blocked: %s was delivered to the dealer."/>
+        <text name="vd_conflictDeliveryPoints" text="The mod “Delivery Points” is active.\n\nBoth mods change how vehicles are bought. To keep them from clashing, purchases have no delivery time while “Delivery Points” is active.\n\nVehicles already ordered will still be delivered."/>
     </texts>
 </l10n>

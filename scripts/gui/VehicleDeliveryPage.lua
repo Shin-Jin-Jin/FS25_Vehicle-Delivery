@@ -13,6 +13,8 @@ function VehicleDeliveryPage.new(i18n, messageCenter)
     self.i18n = i18n
     self.messageCenter = messageCenter
     self.orders = {}
+    -- Fuer Aktualisierungen von aussen (Lieferpunkt per MP-Sync geaendert).
+    VehicleDeliveryPage.instance = self
     return self
 end
 
@@ -26,8 +28,82 @@ function VehicleDeliveryPage:setupCustomButtons()
         text = g_i18n:getText("vd_cancelButton"),
         callback = function() self:onClickCancelOrder() end
     }
-    self.menuButtons = { self.backButtonInfo, self.cancelButtonInfo }
+    self.setPointButtonInfo = {
+        inputAction = InputAction.MENU_EXTRA_1,
+        text = g_i18n:getText("vd_pointSet"),
+        callback = function() self:onClickSetPoint() end
+    }
+    self.clearPointButtonInfo = {
+        inputAction = InputAction.MENU_EXTRA_2,
+        text = g_i18n:getText("vd_pointClear"),
+        callback = function() self:onClickClearPoint() end
+    }
+    self:updateMenuButtons()
+end
+
+
+---Buttons je nach Lieferpunkt: "Loeschen" nur, wenn einer gesetzt ist.
+function VehicleDeliveryPage:updateMenuButtons()
+    if self.backButtonInfo == nil then
+        return
+    end
+    self.menuButtons = { self.backButtonInfo, self.cancelButtonInfo, self.setPointButtonInfo }
+    if VehicleDeliveryPage.getLocalPoint() ~= nil then
+        table.insert(self.menuButtons, self.clearPointButtonInfo)
+    end
     self:setMenuButtonInfo(self.menuButtons)
+    self:setMenuButtonInfoDirty()
+end
+
+
+function VehicleDeliveryPage.getLocalPoint()
+    if VehicleDeliveryPoint == nil then
+        return nil
+    end
+    return VehicleDeliveryPoint.getPoint(VehicleDeliveryPoint.getLocalFarmId())
+end
+
+
+---Kopfzeile: Wohin wird geliefert? Plus Buttons aktualisieren.
+function VehicleDeliveryPage:refreshDeliveryPoint()
+    if self.deliveryPointText ~= nil then
+        local point = VehicleDeliveryPage.getLocalPoint()
+        local text = g_i18n:getText("vd_pointNone")
+        if point ~= nil then
+            text = g_i18n:getText("vd_pointSetShort")
+            if g_localPlayer ~= nil and g_localPlayer.getMapPositionAndLookYaw ~= nil then
+                local px, pz = g_localPlayer:getMapPositionAndLookYaw()
+                local dx, dz = point.x - px, point.z - pz
+                text = string.format(g_i18n:getText("vd_pointDistance"), math.sqrt(dx * dx + dz * dz))
+            end
+        end
+        self.deliveryPointText:setText(text)
+    end
+    self:updateMenuButtons()
+end
+
+
+function VehicleDeliveryPage:onClickSetPoint()
+    if VehicleDeliveryPoint == nil then
+        return
+    end
+    local _, message = VehicleDeliveryPoint.requestSetHere()
+    if message ~= nil then
+        VehicleDelivery.notify(message)
+    end
+    self:refreshDeliveryPoint()
+end
+
+
+function VehicleDeliveryPage:onClickClearPoint()
+    if VehicleDeliveryPoint == nil then
+        return
+    end
+    local _, message = VehicleDeliveryPoint.requestClear()
+    if message ~= nil then
+        VehicleDelivery.notify(message)
+    end
+    self:refreshDeliveryPoint()
 end
 
 
@@ -96,6 +172,7 @@ function VehicleDeliveryPage:onGuiSetupFinished()
         self.orderList:setDelegate(self)
     end
     self.emptyText = self:getDescendantById("emptyText")
+    self.deliveryPointText = self:getDescendantById("deliveryPointText")
 
     if VehicleDelivery.DEBUG then Logging.info("VehicleDelivery: Menue-Seite eingerichtet (orderList: %s).",
         tostring(self.orderList ~= nil)) end
@@ -105,6 +182,7 @@ end
 function VehicleDeliveryPage:onFrameOpen()
     VehicleDeliveryPage:superClass().onFrameOpen(self)
     self:refreshOrders()
+    self:refreshDeliveryPoint()
 end
 
 
